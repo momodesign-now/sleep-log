@@ -655,24 +655,43 @@ h1 { font-family: var(--font-display); font-weight: 600; font-size: 1.65rem; lin
       askedPersist = true;
       navigator.storage.persist().catch(function () {});
     }
-    syncPending();
+    syncPending("user");
   });
 
   // ---------- sending to the Google Sheet ----------
   var syncing = false;
   var lastSync = { ok: null, msg: "" };
+  var retryTimer = null, retryStep = 0, lastAttempt = 0;
+  var RETRY_MS = [5000, 15000, 30000, 60000, 120000, 120000];
+  var MAX_RETRIES = RETRY_MS.length; // after 6 automatic retries (about 6 minutes) it stops and waits for the next real trigger
+  var MIN_GAP_MS = 60000;            // opening, focusing or coming back online starts at most one round per minute
+  var SYNC_TIMEOUT_MS = 30000;
 
+  // A request that never answers must not block the next attempt, so it is cut off after 30 seconds.
   async function post(url, payload) {
-    var res = await fetch(url, { method: "POST", body: JSON.stringify(payload) });
-    var j = await res.json();
-    if (!j || j.ok !== true) throw new Error((j && j.error) || "The sheet did not accept it");
-    return j;
+    var ctl = new AbortController();
+    var timer = setTimeout(function () { ctl.abort(); }, SYNC_TIMEOUT_MS);
+    try {
+      var res = await fetch(url, { method: "POST", body: JSON.stringify(payload), signal: ctl.signal });
+      var j = await res.json();
+      if (!j || j.ok !== true) throw new Error((j && j.error) || "The sheet did not accept it");
+      return j;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
-  async function syncPending() {
+  // mode: "user" (she just saved or connected), "event" (app opened, focused, back online), "retry" (the timer below)
+  async function syncPending(mode) {
     var url = getSyncUrl();
-    if (!url || syncing || navigator.onLine === false) { renderSetup(); return; }
+    if (!url || syncing) { renderSetup(); return; }
+    if (mode === "event" && Date.now() - lastAttempt < MIN_GAP_MS) return;
+    clearTimeout(retryTimer);
+    if (pendingCount() === 0) { retryStep = 0; renderSetup(); return; }
+    if (mode !== "retry") retryStep = 0;
+    lastAttempt = Date.now();
     syncing = true;
+    var failed = false;
     try {
       var all = readLocal();
       var keys = Object.keys(all).filter(function (k) { return KEY_RE.test(k) && all[k] && all[k].synced === false; }).sort();
@@ -688,12 +707,24 @@ h1 { font-family: var(--font-display); font-weight: 600; font-size: 1.65rem; lin
           lastSync = { ok: true, msg: "" };
         } catch (e) {
           lastSync = { ok: false, msg: String((e && e.message) || e) };
+          failed = true;
           break;
         }
       }
     } finally {
       syncing = false;
       renderSetup();
+    }
+    // Do not give up after one failure: the network is often not ready the moment the phone comes back online.
+    if (failed) {
+      if (retryStep < MAX_RETRIES) {
+        retryTimer = setTimeout(function () { syncPending("retry"); }, RETRY_MS[retryStep]);
+        retryStep++;
+      }
+    } else if (pendingCount() > 0) {
+      retryTimer = setTimeout(function () { syncPending("retry"); }, 1000); // a night was edited while the last one was being sent
+    } else {
+      retryStep = 0;
     }
   }
 
@@ -711,7 +742,7 @@ h1 { font-family: var(--font-display); font-weight: 600; font-size: 1.65rem; lin
     else {
       var p = pendingCount();
       parts.push(p ? p + (p === 1 ? " night" : " nights") + " waiting to send." : "All nights are in the sheet.");
-      if (lastSync.ok === false) parts.push("Last try failed: " + lastSync.msg);
+      if (lastSync.ok === false) parts.push("Last try failed: " + lastSync.msg + ". It tries again by itself, and whenever the app is opened.");
     }
     if (!setupMsg) $("setupStatus").textContent = parts.join(" ");
   }
@@ -739,7 +770,7 @@ h1 { font-family: var(--font-display); font-weight: 600; font-size: 1.65rem; lin
       setupMsg = "";
       lastSync = { ok: true, msg: "" };
       $("setupStatus").textContent = "Connected ✓";
-      setTimeout(function () { renderSetup(); syncPending(); }, 1200);
+      setTimeout(function () { renderSetup(); syncPending("user"); }, 1200);
     } catch (e) {
       setupMsg = "Couldn't reach the sheet: " + String((e && e.message) || e) + ". Check that the deployment's access is set to Anyone.";
       $("setupStatus").textContent = setupMsg;
@@ -752,7 +783,7 @@ h1 { font-family: var(--font-display); font-weight: 600; font-size: 1.65rem; lin
       writeLocal(all);
     } catch (e) {}
     setupMsg = "";
-    syncPending();
+    syncPending("user");
   });
   $("setupClose").addEventListener("click", function () {
     try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {}
@@ -778,17 +809,20 @@ h1 { font-family: var(--font-display); font-weight: 600; font-size: 1.65rem; lin
     loadNights();
     if (!touched) loadForm(); else renderForm();
     renderStrip();
-    syncPending();
+    syncPending("event");
   }
   document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible") refresh(); });
-  window.addEventListener("online", syncPending);
+  function nudgeSync() { syncPending("event"); }
+  window.addEventListener("online", nudgeSync);
+  window.addEventListener("focus", nudgeSync);
+  window.addEventListener("pageshow", nudgeSync);
 
   // ---------- start ----------
   loadNights();
   loadForm();
   renderStrip();
   checkHash();
-  syncPending();
+  syncPending("event");
 
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", function () { navigator.serviceWorker.register("sw.js").catch(function () {}); });
