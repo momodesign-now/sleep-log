@@ -60,6 +60,7 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--accent); ou
 .app { max-width: 460px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
 
 .top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+#nightTitle { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: manipulation; }
 h1 { font-family: var(--font-display); font-weight: 600; font-size: 1.65rem; line-height: 1.15; margin: 0; letter-spacing: -0.01em; text-wrap: balance; }
 .date { margin: 4px 0 0; color: var(--muted); font-size: 0.95rem; font-variant-numeric: tabular-nums; }
 
@@ -756,6 +757,15 @@ h1 { font-family: var(--font-display); font-weight: 600; font-size: 1.65rem; lin
   $("setupClose").addEventListener("click", function () {
     try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {}
     showSetup(false);
+  });
+  // A hidden way in for the parent: five quick taps on the title. Needed on iPhone, where the
+  // installed app has no address bar and does not share storage with Safari.
+  var titleTaps = 0, titleTimer = null;
+  $("nightTitle").addEventListener("click", function () {
+    titleTaps++;
+    clearTimeout(titleTimer);
+    titleTimer = setTimeout(function () { titleTaps = 0; }, 2000);
+    if (titleTaps >= 5) { titleTaps = 0; showSetup(true); window.scrollTo(0, 0); }
   });
 
   // ---------- keeping up when the app stays open ----------
