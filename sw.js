@@ -33,7 +33,7 @@ self.addEventListener("fetch", (event) => {
   if (url.origin === self.location.origin) {
     if (req.mode === "navigate") {
       event.respondWith(
-        fetch(req)
+        fetch(req, { cache: "no-cache" }) // always ask the server, so an uploaded fix shows up straight away
           .then((res) => keep("./index.html", res))
           .catch(() => caches.match("./index.html"))
       );
